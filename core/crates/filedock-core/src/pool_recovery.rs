@@ -10,8 +10,13 @@ fn error(e: impl std::fmt::Display) -> Error {
 }
 pub fn reattach(app: &App) -> Result<()> {
     for row in crate::storage_runtime::rows(app, ResourceKind::Pool)? {
+        let mounted =
+            fd_storage::pool::health::mounted(&app.config.pools_root, &row.resource.id).is_ok();
         if row.spec["kind"] == "System"
-            || fd_storage::pool::health::mounted(&app.config.pools_root, &row.resource.id).is_ok()
+            || (mounted
+                && row.spec["memberDisks"]
+                    .as_array()
+                    .is_some_and(|members| !members.is_empty()))
         {
             continue;
         }
@@ -49,10 +54,32 @@ pub fn reattach(app: &App) -> Result<()> {
                 }
             }
         } else {
+            let mounted_source = if mounted {
+                Some(
+                    fd_storage::run(
+                        "findmnt",
+                        &[
+                            "--noheadings",
+                            "--output",
+                            "SOURCE",
+                            "--mountpoint",
+                            app.config.pools_root.join(id).to_str().unwrap(),
+                        ],
+                    )?
+                    .trim()
+                    .to_owned(),
+                )
+            } else {
+                None
+            };
             for disk in fd_storage::disks::discover()?
                 .into_iter()
                 .filter(|d| !d.is_system_disk && d.existing_filesystem == "ext4")
             {
+                if mounted_source.as_deref() == Some(disk.device_path.as_str()) {
+                    members.push(json!({"serial":disk.serial,"wwn":disk.wwn}));
+                    break;
+                }
                 if fd_storage::run("findmnt", &["--source", &disk.device_path, "--noheadings"])
                     .is_ok()
                 {
