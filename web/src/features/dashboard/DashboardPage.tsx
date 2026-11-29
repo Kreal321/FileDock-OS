@@ -17,7 +17,13 @@ import { Icon } from '../../components/Icon.tsx';
 import { StateView } from '../../components/StateView.tsx';
 import { StatusBadge } from '../../components/StatusBadge.tsx';
 import { dashboardModel } from './dashboard-model.ts';
-export function DashboardPage({ connected = true }: { connected?: boolean }) {
+export function DashboardPage({
+  connected = true,
+  canMutate = true,
+}: {
+  connected?: boolean;
+  canMutate?: boolean;
+}) {
   const protection = useQuery({
     queryKey: ['state-protection'],
     queryFn: () => api.get<Protection>('/state-protection'),
@@ -127,7 +133,7 @@ export function DashboardPage({ connected = true }: { connected?: boolean }) {
         cached={!connected || Boolean(protection.error)}
       />
       <a href="#/settings/state-protection">Review recovery copies and loss exposure</a>
-      <RestoreReport />
+      <RestoreReport canMutate={canMutate && connected} />
       <div className="dashboard-grid">
         <Panel className="stack">
           <div className="panel-heading">

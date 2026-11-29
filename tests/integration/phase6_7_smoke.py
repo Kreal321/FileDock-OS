@@ -83,7 +83,7 @@ def main():
             canaries=['FD-CANARY-cloud-a13','FD-CANARY-backup-b24','FD-CANARY-share-c35','FD-CANARY-extension-d46','FD-CANARY-notify-e57']
             for kind,value in zip(['connection','backup','share','extension','notification'],canaries):
                 assert a.call('PUT',f'/api/v1/secrets/{kind}/smoke/key',{'value':value,'consumers':[]})[0]==200
-            for path in ['/api/v1/secrets','/api/v1/audit','/api/v1/system/status']:
+            for path in ['/api/v1/secrets','/api/v1/audit','/api/v1/activity','/api/v1/logs','/api/v1/system/status']:
                 status,response=a.call('GET',path);assert status==200
                 assert not any(value in json.dumps(response) for value in canaries)
             status,archive=a.call('GET','/api/v1/state-protection/backup-file',raw=True);assert status==200
@@ -91,6 +91,13 @@ def main():
             for file in (root/'copy').rglob('*'):
                 if file.is_file():assert not any(value.encode() in file.read_bytes() for value in canaries)
             assert not any(value in (root/'a'/'logs').read_text() for value in canaries)
+            # US7 is implemented: exercise the actual GET download rather than a stale POST/skip.
+            status, diagnostic = a.call('GET','/api/v1/diagnostics/bundle',raw=True)
+            assert status == 200
+            plain = subprocess.run(['zstd','-q','-d','-c'],input=diagnostic,capture_output=True,check=True).stdout
+            assert not any(value.encode() in plain for value in canaries)
+            assert a.call('POST','/api/v1/restore/pool-mappings',{'restoreOperationId':'unrelated','mappings':[]})[0] == 409
+
             a.stop();a=None
             b=Appliance(root/'b',root/'copy')
             status,found=b.call('GET','/api/v1/setup/restore/local');assert status==200 and found['appliances']
@@ -102,6 +109,11 @@ def main():
             status,op=b.call('POST','/api/v1/setup/restore',{'snapshotId':newest['snapshotId']});assert status==202,(status,op)
             wait(lambda:b.call('POST','/api/v1/auth/sign-in',{'username':'root','password':'test-only'})[0]==200)
             status,report=b.call('GET','/api/v1/restore/report');assert status==200,(status,report)
+            operation_id=report['restoreOperationId']
+            wait(lambda:b.call('GET','/api/v1/operations/'+operation_id)[1]['state']=='Succeeded')
+            code,rejected=b.call('POST','/api/v1/restore/pool-mappings',{'restoreOperationId':operation_id,'mappings':[]})
+            assert code==409 and 'storage.runtime_unavailable' in json.dumps(rejected)
+
             with sqlite3.connect(root/'b'/'app.db') as db:
                 assert db.execute('SELECT Action FROM AuditEntries ORDER BY At LIMIT 1').fetchone()[0]=='appliance.restore'
                 assert db.execute('SELECT COUNT(*) FROM Administrators').fetchone()[0]==1

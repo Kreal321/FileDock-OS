@@ -4,7 +4,12 @@ import { api } from '../../api/client.ts';
 import { Panel } from '../../components/Panel.tsx';
 import { Notice } from '../../components/Notice.tsx';
 import { Button } from '../../components/Button.tsx';
-export function RestoreReport() {
+import { useState } from 'react';
+import { PoolMappingDialog } from './PoolMappingDialog.tsx';
+import { useResourceAction } from '../resources/useResourceAction.ts';
+export function RestoreReport({ canMutate = true }: { canMutate?: boolean }) {
+  const [pool, setPool] = useState<{ id: string; name: string } | null>(null);
+  const action = useResourceAction(canMutate, canMutate, ['restore-report']);
   const q = useQuery({
     queryKey: ['restore-report'],
     queryFn: () =>
@@ -16,7 +21,14 @@ export function RestoreReport() {
           items?: { kind: string; id: string; name: string; status: string; detail: string }[];
         }>('/restore/report')
         .then((report) => report ?? null),
+    refetchInterval: (query) => (query.state.data ? 5000 : false),
   });
+  if (q.isError)
+    return (
+      <Notice tone="danger" role="alert">
+        Restore report unavailable. <Button onClick={() => void q.refetch()}>Retry</Button>
+      </Notice>
+    );
   if (!q.data) return null;
   return (
     <Panel className="stack">
@@ -49,7 +61,18 @@ export function RestoreReport() {
             <tr key={`${i.kind}:${i.id}`}>
               <td>{i.kind}</td>
               <td>{i.name || i.id}</td>
-              <td>{i.status}</td>
+              <td>
+                {i.status}
+                {i.kind === 'Pool' && i.status === 'PoolUnmapped' && (
+                  <Button
+                    disabled={!canMutate}
+                    onClick={() => setPool(i)}
+                    aria-label={`Assign disks to ${i.name || i.id}`}
+                  >
+                    Assign disks
+                  </Button>
+                )}
+              </td>
               <td>{i.detail}</td>
             </tr>
           ))}
@@ -58,9 +81,26 @@ export function RestoreReport() {
       <a href={`#/settings/operations/${encodeURIComponent(q.data.restoreOperationId)}`}>
         View restore operation
       </a>
-      <Button onClick={() => void api.post('/restore/report/dismiss').then(() => q.refetch())}>
+      {action.error && (
+        <Notice tone="danger" role="alert">
+          {action.error}
+        </Notice>
+      )}
+      <Button
+        disabled={action.disabled}
+        busy={action.busy}
+        onClick={() => void action.act(() => api.post('/restore/report/dismiss'))}
+      >
         Dismiss this report
       </Button>
+      {pool && (
+        <PoolMappingDialog
+          pool={pool}
+          restoreOperationId={q.data.restoreOperationId}
+          canMutate={canMutate}
+          onClose={() => setPool(null)}
+        />
+      )}
     </Panel>
   );
 }

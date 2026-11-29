@@ -623,13 +623,7 @@ impl Recovery for RecoverySvc {
     ) -> Result<Response<pb::RestoreReport>, Status> {
         self.metadata(&r, false)?;
         let id = r.into_inner().id;
-        let v = self
-            .app
-            .store
-            .db()
-            .with(|c| db::get_setting(c, &format!("restore.report.{id}")))
-            .map_err(error)?
-            .ok_or_else(|| Status::not_found("restore.report_not_found"))?;
+        let v = crate::restore_runtime::refresh_report(&self.app, &id)?;
         Ok(Response::new(crate::restore_runtime::report_proto(&v)))
     }
     async fn list_owned_locations(

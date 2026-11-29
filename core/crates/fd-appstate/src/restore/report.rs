@@ -1,4 +1,48 @@
 use serde_json::{Value, json};
+
+fn sort_folders(folders: &mut [Value]) {
+    folders.sort_by(|a, b| {
+        a["recoveryOrder"]
+            .as_u64()
+            .cmp(&b["recoveryOrder"].as_u64())
+            .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
+    });
+}
+
+/// Update only the assigned pool. Replaying this after a journal crash retains loss evidence
+/// and never mistakes an empty replacement filesystem for surviving data.
+pub fn map_pool_report(report: &mut Value, pool: &str, survived: bool, specs: &[Value]) {
+    for item in report["items"].as_array_mut().into_iter().flatten() {
+        if item["kind"] == "Pool" && item["id"] == pool {
+            item["status"] = json!(if survived { "Reattached" } else { "Recreated" });
+        }
+    }
+    for folder in report["folders"].as_array_mut().into_iter().flatten() {
+        let Some(spec) = specs
+            .iter()
+            .find(|s| s["id"] == folder["folderId"] && s["reference"]["poolId"] == pool)
+        else {
+            continue;
+        };
+        let mut replacement = spec.clone();
+        // An assigned replacement is no longer PoolUnmapped, but has no surviving file data.
+        replacement["reference"]["poolId"] = json!("");
+        let cfg = json!({"core":{"folders":[replacement]}});
+        let outcome = build_report(&cfg, &[], "", "")["folders"][0].clone();
+        for key in ["outcome", "detail", "recoveryOrder"] {
+            folder[key] = outcome[key].clone();
+        }
+        if survived {
+            folder["outcome"] = json!("DataPresent");
+            folder["recoveryOrder"] = json!(0);
+            folder["detail"] =
+                json!("Existing filesystem reattached without formatting; data remains in place.");
+        }
+    }
+    if let Some(folders) = report["folders"].as_array_mut() {
+        sort_folders(folders);
+    }
+}
 pub fn build_report(config: &Value, present: &[String], operation: &str, taken_at: &str) -> Value {
     let mut folders = Vec::new();
     for f in config["core"]["folders"].as_array().into_iter().flatten() {
@@ -51,12 +95,7 @@ pub fn build_report(config: &Value, present: &[String], operation: &str, taken_a
         };
         folders.push(json!({"folderId":f["id"],"name":f["name"],"storageMode":mode,"dataImportance":importance,"recoveryOrder":order,"outcome":outcome,"detail":detail}));
     }
-    folders.sort_by(|a, b| {
-        a["recoveryOrder"]
-            .as_u64()
-            .cmp(&b["recoveryOrder"].as_u64())
-            .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
-    });
+    sort_folders(&mut folders);
     let mut items = Vec::new();
     for (field, kind) in [
         ("pools", "Pool"),
@@ -75,7 +114,26 @@ pub fn build_report(config: &Value, present: &[String], operation: &str, taken_a
                 "OwnedLocation" => "RecoveryReader",
                 _ => "Restored",
             };
-            items.push(json!({"kind":kind,"id":item["id"],"name":item["name"],"status":status,"detail":if kind=="Extension"{"Package must be installed by its capability provider before it can run."}else{""}}));
+            let id = if kind == "OwnedLocation" {
+                json!(format!(
+                    "{}:{}/{}",
+                    item["connectionId"].as_str().unwrap_or(""),
+                    item["bucket"].as_str().unwrap_or(""),
+                    item["prefix"].as_str().unwrap_or("")
+                ))
+            } else {
+                item["id"].clone()
+            };
+            let name = if kind == "OwnedLocation" {
+                json!(format!(
+                    "{}/{}",
+                    item["bucket"].as_str().unwrap_or(""),
+                    item["prefix"].as_str().unwrap_or("")
+                ))
+            } else {
+                item["name"].clone()
+            };
+            items.push(json!({"kind":kind,"id":id,"name":name,"status":status,"detail":if kind=="Extension"{"Package must be installed by its capability provider before it can run."}else{""}}));
         }
     }
     json!({"restoreOperationId":operation,"folders":folders,"items":items,"snapshotTakenAt":taken_at})

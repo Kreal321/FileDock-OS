@@ -123,6 +123,28 @@ pub async fn map(
     if restore.kind != "Restore" || request.mappings.is_empty() {
         return Err(Status::invalid_argument("restore.mapping_required"));
     }
+    // A historical Restore journal entry must not authorize formatting an unrelated pool.
+    let report = app
+        .store
+        .db()
+        .with(|c| {
+            let active = fd_state::db::get_setting(c, "restore.imported_operation")?;
+            let report = fd_state::db::get_setting(
+                c,
+                &format!("restore.report.{}", request.restore_operation_id),
+            )?;
+            Ok::<_, fd_state::DbError>((active, report))
+        })
+        .map_err(|e| Status::internal(e.to_string()))?;
+    if report.0.as_ref().and_then(Value::as_str) != Some(request.restore_operation_id.as_str()) {
+        return Err(Status::failed_precondition("restore.operation_mismatch"));
+    }
+    let report = report
+        .1
+        .ok_or_else(|| Status::failed_precondition("restore.report_pending"))?;
+    for mapping in &request.mappings {
+        require_unmapped_pool(&report, &mapping.pool_id)?;
+    }
     let inventory = crate::storage_runtime::inventory(app)
         .map_err(|e| Status::failed_precondition(e.to_string()))?;
     let mut seen = std::collections::BTreeSet::new();
@@ -234,16 +256,10 @@ pub fn resume(app: &App, id: &str) -> Result<()> {
             crate::storage_runtime::resume(app, &child.id)
         };
         let failure = result.as_ref().err().map(ToString::to_string);
-        app.journal
-            .finish_step(
-                id,
-                &step.name,
-                result
-                    .map(|_| json!({"operationId":child.id}))
-                    .map_err(|e| e.to_string()),
-            )
-            .map_err(error)?;
         if let Some(failure) = failure {
+            app.journal
+                .finish_step(id, &step.name, Err(failure.clone()))
+                .map_err(error)?;
             return Err(error(failure));
         }
         let restore = parent.params["restoreOperationId"].as_str().unwrap();
@@ -254,40 +270,61 @@ pub fn resume(app: &App, id: &str) -> Result<()> {
             .with(|c| fd_state::db::get_setting(c, &key))
             .map_err(error)?
         {
-            for item in report["items"].as_array_mut().into_iter().flatten() {
-                if item["kind"] == "Pool" && item["id"] == step.name {
-                    item["status"] = json!(if child.params["adopt"] == true {
-                        "Reattached"
-                    } else {
-                        "Recreated"
-                    });
-                }
-            }
-            let folders = crate::storage_runtime::rows(app, ResourceKind::ManagedFolder)?;
-            for folder in report["folders"].as_array_mut().into_iter().flatten() {
-                if folders.iter().any(|f| {
-                    f.resource.id == folder["folderId"].as_str().unwrap_or("")
-                        && f.spec["reference"]["poolId"] == step.name
-                }) {
-                    folder["outcome"] = json!(if child.params["adopt"] == true {
-                        "DataPresent"
-                    } else if folder["storageMode"] == "LocalOnly" {
-                        "Lost"
-                    } else {
-                        "AwaitingDataRestore"
-                    });
-                    folder["detail"] = json!(if child.params["adopt"] == true {
-                        "Existing filesystem reattached without formatting; data remains in place."
-                    } else {
-                        "Pool recreated on replacement disks; previous local-only data is lost. Provider-backed restore is pending where available."
-                    });
-                }
-            }
+            let specs = crate::storage_runtime::rows(app, ResourceKind::ManagedFolder)?
+                .into_iter()
+                .map(|row| {
+                    let mut spec = row.spec;
+                    spec["id"] = json!(row.resource.id);
+                    spec
+                })
+                .collect::<Vec<_>>();
+            fd_appstate::restore::report::map_pool_report(
+                &mut report,
+                &step.name,
+                child.params["adopt"] == true,
+                &specs,
+            );
             app.store
                 .db()
                 .with(|c| fd_state::db::put_setting(c, &key, &report))
                 .map_err(error)?;
         }
+        // Persist report before completing the step: a retry after a crash can replay it safely.
+        app.journal
+            .finish_step(id, &step.name, Ok(json!({"operationId":child.id})))
+            .map_err(error)?;
     }
+    crate::restore_runtime::ack_management(app).map_err(error)?;
     Ok(())
+}
+
+fn require_unmapped_pool(report: &Value, pool: &str) -> std::result::Result<(), tonic::Status> {
+    if report["items"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["kind"] == "Pool" && item["id"] == pool && item["status"] == "PoolUnmapped"
+        })
+    }) {
+        Ok(())
+    } else {
+        Err(tonic::Status::failed_precondition(
+            "restore.pool_not_unmapped",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_missing_pool_from_the_restore_report_can_be_mapped() {
+        let report = json!({"items":[
+            {"kind":"Pool","id":"missing","status":"PoolUnmapped"},
+            {"kind":"Pool","id":"present","status":"Reattached"},
+            {"kind":"Extension","id":"extension","status":"PoolUnmapped"}
+        ]});
+        assert!(require_unmapped_pool(&report, "missing").is_ok());
+        for id in ["present", "extension", "unrelated", ""] {
+            assert!(require_unmapped_pool(&report, id).is_err());
+        }
+    }
 }

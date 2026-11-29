@@ -178,7 +178,7 @@ function Shell() {
               />
             );
           default:
-            return <DashboardPage connected={connected} />;
+            return <DashboardPage connected={connected} canMutate={canMutate} />;
         }
       }}
     </AppShell>

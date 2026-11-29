@@ -240,6 +240,11 @@ pub async fn resume(app: &Arc<App>, id: &str) -> Result<(), Status> {
                         db::put_setting(c, "management.config", &payload.config["management"])?;
                         db::put_setting(
                             c,
+                            &format!("restore.present_pools.{id}"),
+                            &json!(present),
+                        )?;
+                        db::put_setting(
+                            c,
                             "management.config_seq",
                             &json!(
                                 payload.config["management"]["configSeq"]
@@ -312,12 +317,52 @@ pub async fn resume(app: &Arc<App>, id: &str) -> Result<(), Status> {
             }
         }
     }
-    let mut report = build_report(
+    let originally_present = app
+        .store
+        .db()
+        .with(|c| db::get_setting(c, &format!("restore.present_pools.{id}")))
+        .map_err(error)?
+        .unwrap_or(json!([]));
+    let attached = present_pools(app)?;
+    let surviving = attached
+        .iter()
+        .filter(|pool| {
+            pool.as_str() != crate::storage_runtime::SYSTEM_ID
+                || originally_present
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id == *pool))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let initial_report = build_report(
         &payload.config,
-        &present_pools(app)?,
+        &surviving,
         id,
         ctx["entry"]["takenAt"].as_str().unwrap_or(""),
     );
+    let mut report = app
+        .store
+        .db()
+        .with(|c| db::get_setting(c, &format!("restore.report.{id}")))
+        .map_err(error)?
+        .unwrap_or(initial_report);
+    if attached
+        .iter()
+        .any(|id| id == crate::storage_runtime::SYSTEM_ID)
+        && !surviving
+            .iter()
+            .any(|id| id == crate::storage_runtime::SYSTEM_ID)
+    {
+        fd_appstate::restore::report::map_pool_report(
+            &mut report,
+            crate::storage_runtime::SYSTEM_ID,
+            false,
+            payload.config["core"]["folders"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        );
+    }
     for item in report["items"].as_array_mut().into_iter().flatten() {
         if item["kind"] == "Extension"
             && let Some(extension) = payload.config["core"]["subsystems"]
@@ -353,6 +398,7 @@ pub async fn resume(app: &Arc<App>, id: &str) -> Result<(), Status> {
     app.journal
         .set_state(id, fd_journal::OperationState::AwaitingConfirmation, None)
         .map_err(error)?;
+    ack_management(app).map_err(error)?;
     app.events
         .emit(
             "operation.progressed",
@@ -410,6 +456,13 @@ pub fn ack_management(app: &App) -> fd_appstate::Result<()> {
     else {
         return Ok(());
     };
+    let operation = app
+        .journal
+        .get(&id)
+        .map_err(|_| fd_appstate::invalid("restore.journal_failed"))?;
+    if operation.state.is_terminal() {
+        return Ok(());
+    }
     let restored = app
         .store
         .db()
@@ -418,19 +471,25 @@ pub fn ack_management(app: &App) -> fd_appstate::Result<()> {
         .store
         .db()
         .with(|c| db::get_setting(c, "management.config"))?;
-    if restored.as_ref().map(|v| &v["administrators"])
-        != current.as_ref().map(|v| &v["administrators"])
+    if !operation
+        .steps
+        .iter()
+        .any(|s| s.name == "import-management" && s.state == "done")
+        && restored.as_ref().map(|v| &v["administrators"])
+            != current.as_ref().map(|v| &v["administrators"])
     {
         return Ok(());
     }
     app.journal
         .finish_step(&id, "import-management", Ok(json!({"imported":true})))
         .map_err(|_| fd_appstate::invalid("restore.journal_failed"))?;
-    let report = app
+    let Some(report) = app
         .store
         .db()
         .with(|c| db::get_setting(c, &format!("restore.report.{id}")))?
-        .unwrap_or(Value::Null);
+    else {
+        return Ok(());
+    };
     let waiting = report["items"].as_array().is_some_and(|items| {
         items.iter().any(|i| {
             matches!(
@@ -440,6 +499,12 @@ pub fn ack_management(app: &App) -> fd_appstate::Result<()> {
                         | "PackageNeeded"
                         | "AwaitingInstallation"
                         | "AwaitingProvisioning"
+                        | "Unavailable"
+                        | "AwaitingRuntime"
+                        | "AwaitingDataBindings"
+                        | "Starting"
+                        | "Retrying"
+                        | "Failed"
                 )
             )
         })
@@ -459,6 +524,64 @@ pub fn ack_management(app: &App) -> fd_appstate::Result<()> {
             .emit("operation.completed", None, json!({"id":id}));
     }
     Ok(())
+}
+
+/// Refresh runtime-dependent items without rebuilding folder outcomes: a newly created pool
+/// must never erase the report's record that its previous local data was lost.
+pub fn refresh_report(app: &App, id: &str) -> Result<Value, Status> {
+    let key = format!("restore.report.{id}");
+    let mut report = app
+        .store
+        .db()
+        .with(|c| db::get_setting(c, &key))
+        .map_err(error)?
+        .ok_or_else(|| Status::not_found("restore.report_not_found"))?;
+    let before = report.clone();
+    for item in report["items"].as_array_mut().into_iter().flatten() {
+        let resource_id = item["id"].as_str().unwrap_or("");
+        match item["kind"].as_str() {
+            Some("Extension") => {
+                let reference =
+                    fd_state::ResourceRef::new(fd_state::ResourceKind::Extension, resource_id);
+                if let Some(row) = app.store.get(&reference).map_err(error)?
+                    && let Some(name) = row.spec["subsystemId"].as_str()
+                    && let Some(record) = app.subsystems.get(name).map_err(error)?
+                {
+                    item["status"] = json!(record.state);
+                    item["detail"] = json!(
+                        "Verified package; status reflects its current runtime and data bindings."
+                    );
+                }
+            }
+            Some("ContainerApp") => {
+                let reference =
+                    fd_state::ResourceRef::new(fd_state::ResourceKind::ContainerApp, resource_id);
+                if let Some(row) = app.store.get(&reference).map_err(error)?
+                    && let Some(status) = row.status
+                    && matches!(status["state"].as_str(), Some("Running" | "Stopped"))
+                {
+                    item["status"] = status["state"].clone();
+                }
+            }
+            Some("OwnedLocation") => {
+                if let Some(location) = runtime::locations(app)?.iter().find(|l| {
+                    item["id"].as_str()
+                        == Some(format!("{}:{}/{}", l.connection_id, l.bucket, l.prefix).as_str())
+                }) {
+                    item["status"] = json!(location.role);
+                }
+            }
+            _ => {}
+        }
+    }
+    if report != before {
+        app.store
+            .db()
+            .with(|c| db::put_setting(c, &key, &report))
+            .map_err(error)?;
+    }
+    ack_management(app).map_err(error)?;
+    Ok(report)
 }
 pub async fn snapshot_operation(app: &App, id: &str) {
     let _ = app.journal.begin_step(id, "snapshot");

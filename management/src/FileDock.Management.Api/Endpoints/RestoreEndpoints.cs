@@ -25,6 +25,25 @@ public static partial class RecoveryEndpoints
             return Results.Ok(Json(await core.Recovery.GetRestoreReportAsync(new OperationRef { Id = settings.LastRestoreOperationId }, Headers(false))));
         })).WithMetadata(new AccessScope("R"));
         api.MapPost("/restore/report/dismiss", (AppDbContext db, AuditWriter audit, HttpContext context) => Run(async () => { var settings = await db.Settings.SingleAsync(s => s.Id == 1); settings.DismissedRestoreOperationId = settings.LastRestoreOperationId; await db.SaveChangesAsync(); await Write(audit, context, "restore.report.dismiss", settings.LastRestoreOperationId ?? "appliance", "Succeeded"); return Results.Ok(new { ok = true }); })).WithMetadata(new AccessScope("S"));
+        // Disk assignment continues after restored administrators sign in, including after a
+        // browser/session restart. It must not depend on the short-lived setup restore cookie.
+        api.MapPost("/restore/pool-mappings", (PoolMaps body, AppDbContext db, CoreClient core, AuditWriter audit, HttpContext context) => Run(async () =>
+        {
+            var settings = await db.Settings.SingleAsync(s => s.Id == 1);
+            if (string.IsNullOrEmpty(settings.LastRestoreOperationId) || settings.LastRestoreOperationId != body.RestoreOperationId)
+            {
+                return Results.Problem(statusCode: 409, detail: "restore.operation_mismatch");
+            }
+            var request = new MapPoolsRequest { RestoreOperationId = body.RestoreOperationId };
+            foreach (var mapping in body.Mappings)
+            {
+                var entry = new PoolMapping { PoolId = mapping.PoolId, AdoptExisting = mapping.AdoptExisting, TypedConfirmation = mapping.TypedConfirmation };
+                entry.DiskSerials.AddRange(mapping.DiskSerials); request.Mappings.Add(entry);
+            }
+            var operation = await core.Recovery.MapPoolsAsync(request, Headers(true, context));
+            await Write(audit, context, "restore.pool_mapping", body.RestoreOperationId, "Accepted");
+            return Results.Accepted(value: Json(operation));
+        })).WithMetadata(new AccessScope("S"));
         api.MapGet("/setup/restore/local", (CoreClient core, SetupCodeService setup, HttpContext context) => Run(async () => { await Fresh(setup, null, context); return Results.Ok(Json(await core.Recovery.DetectLocalStateAsync(new Empty(), Headers(false)))); })).WithMetadata(new AccessScope("P"));
         api.MapPost("/setup/restore/local", (LocalSource body, CoreClient core, SetupCodeService setup, HttpContext context, RestoreSessions sessions) => Run(async () =>
         {

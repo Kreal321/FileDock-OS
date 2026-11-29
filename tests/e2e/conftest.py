@@ -182,7 +182,7 @@ class Vm:
         if not (dist / "install.sh").is_file():
             pytest.fail(f"{dist}/install.sh is missing; run `make bundle` first")
         self.ssh("rm -rf ~/dist && mkdir -p ~/dist")
-        files = sorted(dist.glob("*.deb")) + [dist / name for name in ("install.sh", "versions.lock", "SHA256SUMS")]
+        files = sorted(dist.glob("*.deb")) + [dist / name for name in ("install.sh", "versions.lock", "SHA256SUMS", "RELEASE_VERSION")]
         assert all(path.is_file() for path in files), "Build a complete bundle with make bundle"
         self.copy_to(*files, remote="dist/")
         self.ssh("cp ~/dist/install.sh ~/install.sh")
@@ -332,6 +332,8 @@ def vm_factory(e2e_env: Env) -> Iterator[Callable[[VmSpec], Vm]]:
 
     def make(spec: VmSpec = STANDARD_VM) -> Vm:
         if e2e_env.existing_host:
+            if created:
+                pytest.skip("A second independent VM is required; the existing-host adapter cannot reuse the original appliance as a restore target.")
             if spec != STANDARD_VM: pytest.skip("VM size variants require libvirt provisioning")
             vm = Vm(name="pve-existing", ip=e2e_env.existing_host, spec=spec, env=e2e_env, ssh_key=ssh_key)
         else:

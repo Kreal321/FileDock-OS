@@ -195,6 +195,7 @@ More reference-path rules:
 | `POST /setup/restore` `{snapshotId}` → `202` | P (restore session) | Apply the snapshot | FR-044 |
 | `POST /setup/restore/pool-mappings` `{mappings[]}` | P (restore session) | Assign disks to recorded pools whose disks are missing. Each pool keeps its recorded name and identity. Present pools are reattached automatically, and the System Pool is recreated without mapping | FR-063, FR-103 |
 | `GET /restore/report` | R | The latest restore's report: each folder in FR-081 order with its outcome (`DataPresent`, `AwaitingDataRestore`, `Reconnected`, `ToRebuild`, `Lost`, `PoolUnmapped`), every other restored item with its status, and the snapshot time after which changes are lost. Shown until dismissed | FR-046, FR-081 |
+| `POST /restore/pool-mappings` | S | Assign replacement disks after sign-in. Session + CSRF; current restore ID and unmapped pool required; erase confirmation remains mandatory. Audited | FR-044, FR-110 |
 | `POST /restore/report/dismiss` | F | Dismisses the report. Audited | FR-046 |
 | `GET /locations` | R | Owned locations with owner, generation, last write, role, `servedByConnector`, `servedByThirdParty`, and `claimSafety` (`Conditional` or `Basic`) | FR-094, FR-119, FR-123 |
 | `POST /locations/takeover` `{connectionId, bucket, prefix, observedGeneration, acknowledgedRecentWriter}` | S | Confirmed takeover. Audited | FR-092 |
@@ -325,6 +326,7 @@ assets are intentionally outside the REST document.
 | `POST /api/v1/recovery-key/confirm` | `400,401,403,409,422,423,500,503,507` |
 | `POST /api/v1/recovery-key/regenerate` | `400,401,403,409,422,423,500,503,507` |
 | `GET /api/v1/restore/report` | `400,401,403,423,500` |
+| `POST /api/v1/restore/pool-mappings` | `400,401,403,409,422,423,500,503,507` |
 | `POST /api/v1/restore/report/dismiss` | `400,401,403,409,422,423,500,503,507` |
 | `GET /api/v1/secrets` | `400,401,403,423,500` |
 | `PUT /api/v1/secrets/{reference}` | `400,401,403,404,409,422,423,428,500,503,507` |
