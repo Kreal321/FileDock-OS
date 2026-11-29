@@ -8,7 +8,34 @@ if [ "${1:-}" = configure ]; then
         rm -f "$override"
     fi
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/filedock.conf
+    # Replace only the exact legacy generated helper. Its normal service
+    # dependencies form a cycle with the local-fs mount at the next reboot.
+    legacy_loop=/etc/systemd/system/filedock-system-pool-loop.service
+    legacy_body=$(cat <<'EOF'
+# FileDock system pool loop device
+[Unit]
+Before=mnt-filedock-pools-00000000\x2d0000\x2d7000\x2d8000\x2d000000000001.mount
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/filedock/filedock-core system-pool-loop
+[Install]
+WantedBy=multi-user.target
+EOF
+)
+    migrated_loop=0
+    if [ -f "$legacy_loop" ] && [ "$(cat "$legacy_loop")" = "$legacy_body" ]; then
+        rm -f "$legacy_loop"
+        legacy_link=/etc/systemd/system/multi-user.target.wants/filedock-system-pool-loop.service
+        if [ -L "$legacy_link" ] && [ "$(readlink "$legacy_link")" = "$legacy_loop" ]; then
+            rm -f "$legacy_link"
+        fi
+        migrated_loop=1
+    fi
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload
+        if [ "$migrated_loop" = 1 ]; then
+            systemctl enable filedock-system-pool-loop.service
+        fi
     fi
 fi

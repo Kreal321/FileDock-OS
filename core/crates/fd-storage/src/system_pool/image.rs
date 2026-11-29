@@ -39,14 +39,8 @@ pub fn create(image: &Path, target: &Path, bytes: u64) -> Result<()> {
         &["--path", "--suffix=mount", target.to_str().unwrap()],
     )?;
     let loop_service = "filedock-system-pool-loop.service";
-    let body = format!(
-        "# FileDock system pool loop device\n[Unit]\nBefore={name}\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/lib/filedock/filedock-core system-pool-loop\n[Install]\nWantedBy=multi-user.target\n"
-    );
-    crate::atomic(
-        Path::new("/etc/systemd/system/filedock-system-pool-loop.service"),
-        body.as_bytes(),
-        0o644,
-    )?;
+    // The helper is a packaged early-boot unit. The mount's After/Requires below
+    // orders attachment without a normal service's implicit basic.target cycle.
     let mount = format!(
         "# FileDock storage\n[Unit]\nRequires={loop_service}\nAfter={loop_service}\n[Mount]\nWhat=/run/filedock/system-pool-device\nWhere={}\nType=ext4\nOptions=discard,nosuid,nodev\n[Install]\nWantedBy=multi-user.target\n",
         crate::mount_path(target)?
