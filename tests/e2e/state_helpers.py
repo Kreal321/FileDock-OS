@@ -41,3 +41,9 @@ def reset_configuration(vm):
     if vm.env.existing_host: pytest.skip('Reinstall/reset scenarios require a disposable libvirt VM, never an existing PVE VM.')
     vm.sudo('systemctl stop filedock-core.socket filedock-core.service filedock-management.service; rm -rf /var/lib/filedock-core /var/lib/filedock-management /var/lib/filedock; systemctl start filedock-core.socket filedock-core.service filedock-management.service')
     api=vm.api();wait(lambda:api.get('/health').status_code==200);return api
+
+def sign_in_after_restore(api, operation_id, username, password):
+    # Failed sign-ins are rate limited. Poll public operation progress, not the login endpoint.
+    wait(lambda: any(step['name']=='import-management' and step['state']=='done'
+                     for step in api.get('/setup/restore/operations/'+operation_id).raise_for_status().json().get('steps', [])), timeout=120)
+    api.post('/auth/sign-in',json={'username':username,'password':password}).raise_for_status()

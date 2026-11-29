@@ -398,7 +398,7 @@ pub async fn resume(app: &Arc<App>, id: &str) -> Result<(), Status> {
     app.journal
         .set_state(id, fd_journal::OperationState::AwaitingConfirmation, None)
         .map_err(error)?;
-    ack_management(app).map_err(error)?;
+    complete_if_imported(app).map_err(error)?;
     app.events
         .emit(
             "operation.progressed",
@@ -419,6 +419,8 @@ fn present_pools(app: &App) -> Result<Vec<String>, Status> {
                 .to_str()
                 .map(str::to_owned)
         })
+        // A marker left in an unmounted directory is not proof that file data survived.
+        .filter(|id| fd_storage::pool::health::mounted(&app.config.pools_root, id).is_ok())
         .collect())
 }
 pub async fn management(app: &App, id: &str) -> Result<Value, Status> {
@@ -526,6 +528,29 @@ pub fn ack_management(app: &App) -> fd_appstate::Result<()> {
     Ok(())
 }
 
+/// Only PutManagementConfig acknowledges a real Management import. The saved handoff copy
+/// equals the snapshot before Management has imported any administrator and is not an ack.
+pub fn complete_if_imported(app: &App) -> fd_appstate::Result<()> {
+    let id = app
+        .store
+        .db()
+        .with(|c| db::get_setting(c, "restore.active_operation"))?;
+    if let Some(id) = id.as_ref().and_then(Value::as_str) {
+        let operation = app
+            .journal
+            .get(id)
+            .map_err(|_| fd_appstate::invalid("restore.journal_failed"))?;
+        if operation
+            .steps
+            .iter()
+            .any(|step| step.name == "import-management" && step.state == "done")
+        {
+            ack_management(app)?;
+        }
+    }
+    Ok(())
+}
+
 /// Refresh runtime-dependent items without rebuilding folder outcomes: a newly created pool
 /// must never erase the report's record that its previous local data was lost.
 pub fn refresh_report(app: &App, id: &str) -> Result<Value, Status> {
@@ -580,7 +605,7 @@ pub fn refresh_report(app: &App, id: &str) -> Result<Value, Status> {
             .with(|c| db::put_setting(c, &key, &report))
             .map_err(error)?;
     }
-    ack_management(app).map_err(error)?;
+    complete_if_imported(app).map_err(error)?;
     Ok(report)
 }
 pub async fn snapshot_operation(app: &App, id: &str) {

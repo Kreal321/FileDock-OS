@@ -68,3 +68,16 @@ fn adopted_pool_preserves_data_and_unrelated_loss_evidence() {
     assert_eq!(report["items"][0]["status"], "Reattached");
     assert_eq!(report["items"][1]["status"], "PoolUnmapped");
 }
+
+#[test]
+fn system_pool_and_owned_location_identities_are_truthful() {
+    let cfg = json!({"core":{
+        "pools":[{"id":"system","kind":"System"},{"id":"missing","kind":"Lvm"}],
+        "ownedLocations":[{"connectionId":"c","bucket":"b","prefix":"first"},{"connectionId":"c","bucket":"b","prefix":"second"}]
+    }});
+    let report = build_report(&cfg, &[], "op", "2026-11-29T00:00:00Z");
+    assert_eq!(report["items"][0]["status"], "Unavailable");
+    assert_eq!(report["items"][1]["status"], "PoolUnmapped");
+    assert_eq!(report["items"][2]["id"], "c:b/first");
+    assert_eq!(report["items"][3]["id"], "c:b/second");
+}

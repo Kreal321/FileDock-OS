@@ -35,7 +35,7 @@ class Appliance:
         self.children.append(subprocess.Popen([str(REPO/'target/debug/filedock-core')],env=env,stdout=self.logs,stderr=self.logs,cwd=REPO))
         env=dict(os.environ,Core__Socket=self.core,Core__Optional='false',Database__Path=str(root/'app.db'),Kestrel__HttpPort=str(self.port),AdminSocket__Path=self.admin,Logging__LogLevel__Default='Warning',Extensions__Inbox=str(root/'inbox'))
         self.children.append(subprocess.Popen(['dotnet',str(REPO/'management/src/FileDock.Management.Api/bin/Debug/net10.0/FileDock.Management.Api.dll')],env=env,stdout=self.logs,stderr=self.logs,cwd=REPO))
-        wait(lambda:self.call('GET','/health')[0]==200 and Path(self.admin).exists())
+        wait(lambda:self.call('GET','/health')[0]==200 and Path(self.admin).exists() and Path(self.core).exists())
     def call(self,method,path,body=None,raw=False):
         headers={'Content-Type':'application/json','Cookie':'; '.join(f'{k}={v}' for k,v in self.cookies.items()),'X-CSRF-Token':self.cookies.get('fd_http_csrf','')}
         request=urllib.request.Request(f'http://127.0.0.1:{self.port}{path}',data=None if body is None else json.dumps(body).encode(),headers=headers,method=method)
@@ -84,7 +84,11 @@ def main():
             for kind,value in zip(['connection','backup','share','extension','notification'],canaries):
                 assert a.call('PUT',f'/api/v1/secrets/{kind}/smoke/key',{'value':value,'consumers':[]})[0]==200
             for path in ['/api/v1/secrets','/api/v1/audit','/api/v1/activity','/api/v1/logs','/api/v1/system/status']:
-                status,response=a.call('GET',path);assert status==200
+                status,response=a.call('GET',path)
+                if path == '/api/v1/logs' and os.uname().sysname != 'Linux':
+                    assert status == 503, 'Non-Linux must report journald unavailable, not fake empty logs'
+                    continue
+                assert status==200,(path,status)
                 assert not any(value in json.dumps(response) for value in canaries)
             status,archive=a.call('GET','/api/v1/state-protection/backup-file',raw=True);assert status==200
             assert b'test-only' not in archive
@@ -107,7 +111,8 @@ def main():
             status,snapshots=b.call('GET','/api/v1/setup/restore/snapshots');assert status==200
             newest=next(s for s in snapshots['snapshots'] if s.get('newestValid'))
             status,op=b.call('POST','/api/v1/setup/restore',{'snapshotId':newest['snapshotId']});assert status==202,(status,op)
-            wait(lambda:b.call('POST','/api/v1/auth/sign-in',{'username':'root','password':'test-only'})[0]==200)
+            wait(lambda:any(s['name']=='import-management' and s['state']=='done' for s in b.call('GET','/api/v1/setup/restore/operations/'+op['id'])[1].get('steps',[])))
+            assert b.call('POST','/api/v1/auth/sign-in',{'username':'root','password':'test-only'})[0]==200
             status,report=b.call('GET','/api/v1/restore/report');assert status==200,(status,report)
             operation_id=report['restoreOperationId']
             wait(lambda:b.call('GET','/api/v1/operations/'+operation_id)[1]['state']=='Succeeded')
@@ -125,8 +130,19 @@ def main():
             status,source=c.file(archive,key['recoveryKey'],code);assert status==200,(status,source)
             snapshots=c.call('GET','/api/v1/setup/restore/snapshots')[1];newest=next(s for s in snapshots['snapshots'] if s.get('newestValid'))
             status,op=c.call('POST','/api/v1/setup/restore',{'snapshotId':newest['snapshotId']});assert status==202
-            wait(lambda:c.call('POST','/api/v1/auth/sign-in',{'username':'root','password':'test-only'})[0]==200)
+            wait(lambda:any(s['name']=='import-management' and s['state']=='done' for s in c.call('GET','/api/v1/setup/restore/operations/'+op['id'])[1].get('steps',[])))
+            assert c.call('POST','/api/v1/auth/sign-in',{'username':'root','password':'test-only'})[0]==200
             print('PASS: durable snapshot, sign-in exclusion, backup export, wrong key/code rejection, recovery-key-only reinstall, fresh-file restore, administrator import and retained report')
+        except Exception:
+            # Test-only services use synthetic credentials and warning-only logs. Retain only
+            # operation state/errors in the failure output; never dump configuration or vaults.
+            for appliance in [a,b,c]:
+                if appliance:
+                    with sqlite3.connect(appliance.root/'core.db') as db:
+                        print('Recovery journal:', db.execute('SELECT kind,state,error FROM operation').fetchall())
+                    appliance.logs.flush()
+                    print((appliance.root/'logs').read_text()[-2500:])
+            raise
         finally:
             for appliance in [a,b,c]:
                 if appliance:appliance.stop()

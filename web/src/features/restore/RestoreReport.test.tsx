@@ -115,7 +115,7 @@ test('failed assignment keeps the selection and sends only the exact selected id
   fireEvent.click(within(dialog).getByRole('button', { name: 'Recreate pool' }));
   expect(await within(dialog).findByRole('alert')).toHaveTextContent('disk.not_blank');
   expect(within(dialog).getByRole('checkbox', { name: /blank/ })).toBeChecked();
-  expect(within(dialog).getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+  expect(within(dialog).getByRole('button', { name: /^Cancel$/ })).toBeVisible();
   const call = vi
     .mocked(fetch)
     .mock.calls.find((c) => String(c[0]).endsWith('/restore/pool-mappings'));

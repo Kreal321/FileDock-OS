@@ -4,7 +4,7 @@ import httpx
 root=Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory(prefix='fd-p3-') as scratch:
     d=Path(scratch); sock=socket.socket(); sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]; sock.close()
-    env={**os.environ,'FD_CORE_SOCKET':str(d/'core.sock'),'FD_CORE_DB':str(d/'core.db'),'FD_SECRETS':str(d/'secrets.enc'),'FD_RECOVERY_KEYS':str(d/'recovery.enc'),'FD_DEK':str(d/'local.key'),'FD_MANIFESTS':str(root/'packaging/subsystems'),'FD_RUNTIME_ENABLED':'0','FD_MGMT_UID':str(os.getuid()),'FD_RECOVERY_ARGON_KIB':'8'}
+    env={**os.environ,'FD_CORE_SOCKET':str(d/'core.sock'),'FD_CORE_DB':str(d/'core.db'),'FD_SECRETS':str(d/'secrets.enc'),'FD_RECOVERY_KEYS':str(d/'recovery.enc'),'FD_DEK':str(d/'local.key'),'FD_MANIFESTS':str(root/'packaging/subsystems'),'FD_STATE_ROOT':str(d/'state-copy'),'FD_STATE_SPOOL':str(d/'spool'),'FD_POOLS_ROOT':str(d/'pools'),'FD_EXTENSION_ROOT':str(d/'extensions'),'FD_EXTENSION_INBOX':str(d/'inbox'),'FD_EXTENSION_KEYS':str(d/'trusted-keys'),'FD_SECRETS_RUN':str(d/'run-secrets'),'FD_RUNTIME_ENABLED':'0','FD_MGMT_UID':str(os.getuid()),'FD_RECOVERY_ARGON_KIB':'8'}
     corelog=open(d/'core.log','w+'); applog=open(d/'api.log','w+')
     core=subprocess.Popen([str(root/'target/debug/filedock-core')],env=env,stdout=corelog,stderr=subprocess.STDOUT)
     appenv={**os.environ,'Core__Socket':str(d/'core.sock'),'Database__Path':str(d/'app.db'),'AdminSocket__Path':str(d/'admin.sock'),'Kestrel__HttpPort':str(port),'ASPNETCORE_CONTENTROOT':str(root/'management/src/FileDock.Management.Api')}

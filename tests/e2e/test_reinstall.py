@@ -2,7 +2,7 @@
 Storage provisioning and the package provider are separately exercised after US9/US6.
 """
 import time
-from state_helpers import setup,snapshot,reset_configuration,wait
+from state_helpers import setup,snapshot,reset_configuration,wait,sign_in_after_restore
 
 def test_reinstall_requires_only_the_key_and_retains_the_report(installed_vm):
     original=setup(installed_vm);snapshot(original);original.api.close()
@@ -14,8 +14,8 @@ def test_reinstall_requires_only_the_key_and_retains_the_report(installed_vm):
         source=api.post('/setup/restore/local',json={'localSourceToken':token,'recoveryKey':original.recovery_key}).raise_for_status().json()
         assert source['roleRecoveryReader']
         choices=api.get('/setup/restore/snapshots').raise_for_status().json()['snapshots'];selected=next(s for s in choices if s.get('newestValid'))
-        api.post('/setup/restore',json={'snapshotId':selected['snapshotId']}).raise_for_status()
-        wait(lambda:api.post('/auth/sign-in',json={'username':original.username,'password':original.password}).status_code==200,timeout=120)
+        operation=api.post('/setup/restore',json={'snapshotId':selected['snapshotId']}).raise_for_status().json()
+        sign_in_after_restore(api,operation['id'],original.username,original.password)
         assert time.monotonic()-started<1800
         report=api.get('/restore/report').raise_for_status().json();assert report['snapshotTakenAt']
         api.post('/restore/report/dismiss',json={}).raise_for_status();assert api.get('/restore/report').status_code==204

@@ -106,6 +106,12 @@ pub fn build_report(config: &Value, present: &[String], operation: &str, taken_a
     ] {
         for item in config["core"][field].as_array().into_iter().flatten() {
             let status = match kind {
+                "Pool"
+                    if item["kind"] == "System"
+                        && !present.iter().any(|id| item["id"].as_str() == Some(id)) =>
+                {
+                    "Unavailable"
+                }
                 "Pool" if !present.iter().any(|id| item["id"].as_str() == Some(id)) => {
                     "PoolUnmapped"
                 }

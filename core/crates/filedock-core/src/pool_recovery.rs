@@ -294,7 +294,7 @@ pub fn resume(app: &App, id: &str) -> Result<()> {
             .finish_step(id, &step.name, Ok(json!({"operationId":child.id})))
             .map_err(error)?;
     }
-    crate::restore_runtime::ack_management(app).map_err(error)?;
+    crate::restore_runtime::complete_if_imported(app).map_err(error)?;
     Ok(())
 }
 
