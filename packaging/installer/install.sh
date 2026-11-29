@@ -74,10 +74,14 @@ conflicting_samba() {
   [[ -f /etc/filedock/.installed ]] && return 1
   [[ -f /etc/samba/smb.conf ]] && ! grep -q "FileDock" /etc/samba/smb.conf 2>/dev/null
 }
+has_nfs_exports() {
+  # Debian ships an examples-only file; comments and blank lines are not exports.
+  awk '!/^[[:space:]]*(#|$)/ { found=1 } END { exit !found }' "$1"
+}
 conflicting_nfs() {
   [[ "${FD_TEST_CONFLICT_NFS:-0}" == "1" ]] && return 0
   [[ -f /etc/filedock/.installed ]] && return 1
-  [[ -f /etc/exports ]] && [[ -s /etc/exports ]] && ! grep -q "FileDock" /etc/exports 2>/dev/null
+  [[ -f /etc/exports ]] && has_nfs_exports /etc/exports && ! grep -q "FileDock" /etc/exports 2>/dev/null
 }
 conflicting_docker() {
   [[ "${FD_TEST_CONFLICT_DOCKER:-0}" == "1" ]] && return 0

@@ -59,6 +59,25 @@ def test_check_only_passes_on_supported_host() -> None:
     assert "Preflight passed" in result.stdout
 
 
+@pytest.mark.parametrize(("contents", "has_exports"), [
+    ("", False),
+    ("\n \t\n# /etc/exports: examples\n  # /srv/nfs4 *(ro)\n", False),
+    ("# Existing share\n/srv/data 192.0.2.1(ro)\n", True),
+    ("  /srv/data *(rw)\n", True),
+])
+def test_nfs_preflight_ignores_only_comments_and_blanks(tmp_path, contents, has_exports):
+    exports = tmp_path / "exports"
+    exports.write_text(contents)
+    script = INSTALLER.read_text()
+    helpers = script[script.index("has_nfs_exports() {"):script.index("conflicting_docker() {")]
+    # Exercise the installer's exact scanner without reading or editing host configuration.
+    result = subprocess.run(
+        ["bash", "-c", helpers + '\nhas_nfs_exports "$1"', "test", str(exports)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == (0 if has_exports else 1), result.stderr
+
+
 @pytest.mark.usefixtures("vm_factory")
 def test_fresh_install_setup_and_sign_in(vm_factory) -> None:
     vm = vm_factory()
